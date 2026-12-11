@@ -992,13 +992,19 @@
         else if (s === 'generated') generatedNames.push(e.traditional);
       });
 
-      let dispatchCounts = {}, latestDispatch = null;
+      let dispatchCounts = {}, latestDispatch = null, latestRunStatus = '', latestRunCause = '', latestRunPage = '';
       let dispatchError = false;
       try {
         const snap = await db.collection('notebookDispatches')
           .where('student', '==', student).orderBy('createdAt', 'desc').limit(10).get();
         snap.forEach(doc => { const d = doc.data(); dispatchCounts[d.status] = (dispatchCounts[d.status]||0)+1; });
-        if (!snap.empty) { const first = snap.docs[0].data(); latestDispatch = first.createdAt ? first.createdAt.toDate() : null; }
+        if (!snap.empty) {
+          const first = snap.docs[0].data();
+          latestDispatch = first.createdAt ? first.createdAt.toDate() : null;
+          latestRunStatus = first.runStatus || '';
+          latestRunCause = first.cause || '';
+          latestRunPage = first.page || '';
+        }
       } catch(e) { dispatchError = true; console.warn('notebookDispatches status query failed:', e && e.message); }
 
       // Timing
@@ -1038,6 +1044,26 @@
         lines.push('Dispatch Job: ❓ No job found');
       }
 
+      // 1b-2. Latest recorded run outcome. The workflow writes runStatus/cause
+      // back to the dispatch doc; without it this panel can only guess whether
+      // a pending word is still running or already dead. Scoped to the newest
+      // dispatch, which may be a different page than the pending words.
+      if (!dispatchError) {
+        const pageTag = latestRunPage ? ` \u00b7 page ${latestRunPage}` : '';
+        if (latestRunStatus === 'completed') {
+          lines.push(`Latest run: completed${pageTag}${ageStr ? ' (' + ageStr + ')' : ''}`);
+        } else if (latestRunStatus === 'failed') {
+          lines.push(`Latest run: FAILED \u2014 ${latestRunCause || 'cause unknown'}${pageTag}`);
+        } else if (dispatchCounts.dispatched > 0) {
+          // Dispatches older than the 2026-12 rollout have no runStatus at all;
+          // calling those "in progress" would repeat the guess this replaces.
+          const mins = latestDispatch ? Math.round((now - latestDispatch) / 60000) : null;
+          lines.push(mins !== null && mins < 120
+            ? `Latest run: in progress (no outcome recorded yet)${pageTag}`
+            : `Latest run: no outcome recorded (run predates outcome reporting)${pageTag}`);
+        }
+      }
+
       // 1c. Cloud Function
       if (dispatchError) {
         lines.push('Cloud Function: ⚠️ Unknown (dispatch query failed)');
@@ -1074,9 +1100,12 @@
       } else if (!anyDispatch && pendingNames.length > 0) {
         lines.push(`No dispatch job was created. Words are saved but nothing will happen.`);
         lines.push(`Possible cause: Firestore permission missing for notebookDispatches/ collection.`);
+      } else if (latestRunStatus === 'failed' && pendingNames.length > 0) {
+        lines.push(`The last enrichment run${latestRunPage ? ' (page ' + latestRunPage + ')' : ''} failed: ${latestRunCause || 'cause unknown'}.`);
+        lines.push(`Do not resubmit \u2014 tell your teacher so the run can be re-triggered.`);
       } else if (dispatchCounts.dispatched > 0 && pendingNames.length > 0) {
         lines.push(`Dispatch was sent but words are still pending.`);
-        lines.push(`Possible cause: AI pipeline may have run but not written results. Contact your teacher if this persists.`);
+        lines.push(`Possible cause: the run is still going, or it finished without writing results. Contact your teacher if this persists.`);
       } else {
         lines.push('None');
       }
