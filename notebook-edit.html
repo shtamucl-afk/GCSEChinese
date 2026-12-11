@@ -914,9 +914,32 @@
     sessionStorage.removeItem(storageKey);
   }
 
+  // Two clicks ~100ms apart each ran executeChanges and created a dispatch doc
+  // of their own, which produced two pipeline runs writing the same audio paths
+  // and an add/add conflict on the second push. Deliberately time-based: no
+  // completion check, so the buttons always come back.
+  const SUBMIT_GUARD_MS = 3000;
+  let submitGuardedUntil = 0;
+
+  function guardSubmit() {
+    submitGuardedUntil = Date.now() + SUBMIT_GUARD_MS;
+    for (const id of ['confirmBtn', 'confirmFromSummary']) {
+      const el = document.getElementById(id);
+      if (el) el.disabled = true;
+    }
+    setTimeout(() => {
+      for (const id of ['confirmBtn', 'confirmFromSummary']) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = false;
+      }
+    }, SUBMIT_GUARD_MS);
+  }
+
   async function doConfirm() {
+    if (Date.now() < submitGuardedUntil) return;
     const diffs = computeDiff();
     if (!diffs.length) { showToast('No changes to process', 'error'); return; }
+    guardSubmit();
     try {
       await executeChanges(diffs);
       document.getElementById('summaryOverlay').classList.remove('active');
