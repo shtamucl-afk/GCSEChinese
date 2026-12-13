@@ -263,6 +263,7 @@
       <button class="btn btn-primary" id="processBtn">🔍 Process All Edits</button>
       <button class="btn btn-success" id="confirmBtn" style="display:none;">✅ Confirm &amp; Enrich</button>
       <button class="btn btn-outline" id="refreshStatusBtn">🔄 Check Processing Status</button>
+      <button class="btn btn-outline" id="scanTyposBtn">🔎 Scan my whole notebook for typos</button>
     </div>
     <div class="typo-suppressed" id="typoSuppressed" hidden>
       <div class="typo-suppressed-head">Suppressed warnings (<span id="typoSuppressedCount">0</span>)</div>
@@ -1213,6 +1214,61 @@
     } catch(e) { showToast('Could not check status. Please try again.', 'error'); }
   }
   document.getElementById('refreshStatusBtn').addEventListener('click', refreshStatus);
+  document.getElementById('scanTyposBtn').addEventListener('click', requestTypoScan);
+
+  // --- Whole-notebook typo scan ---
+  // Requests a scan through Firestore; the Cloud Function calls GitHub. The
+  // cooldown is enforced server-side, so the browser only reports what it is told.
+  const SCAN_STATUS_POLL_MS = 6000;
+  let scanRequestInFlight = false;
+
+  async function requestTypoScan() {
+    if (scanRequestInFlight) return;
+    scanRequestInFlight = true;
+    const btn = document.getElementById('scanTyposBtn');
+    btn.disabled = true;
+    try {
+      const docId = sanitizeStudentName(student) + '_' + Date.now();
+      const ref = db.collection('notebookScans').doc(docId);
+      await ref.set({
+        student: student,
+        origin: 'notebook-edit',
+        status: 'pending',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      const status = await waitForScanStatus(ref);
+      if (status === 'throttled') {
+        showToast('A scan was requested recently. Please try again in a few minutes.', 'error');
+      } else if (status === 'dispatch_failed' || status === 'invalid') {
+        showToast('Could not start the scan. Please tell your teacher.', 'error');
+      } else {
+        showToast('Scan requested. It takes a minute or two — reload this page to see the results.', 'success');
+      }
+    } catch (e) {
+      console.error('[requestTypoScan]', e);
+      showToast('Could not request a scan. Please tell your teacher.', 'error');
+    } finally {
+      btn.disabled = false;
+      scanRequestInFlight = false;
+    }
+  }
+
+  async function waitForScanStatus(ref) {
+    const deadline = Date.now() + SCAN_STATUS_POLL_MS;
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      try {
+        const snap = await ref.get();
+        const data = snap.data() || {};
+        if (data.status && data.status !== 'pending' && data.status !== 'dispatching') {
+          return data.status;
+        }
+      } catch (e) {
+        return 'dispatched';
+      }
+    }
+    return 'dispatched';
+  }
 
   // --- Typo findings ---
   let typoItems = {};
