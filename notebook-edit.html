@@ -173,7 +173,49 @@
       .top-bar { flex-wrap: wrap; gap: 8px; }
       .top-bar-brand h1 { font-size: 0.95rem; }
     }
-  </style>
+    /* ---------- Typo findings ---------- */
+  .typo-panel {
+    margin: 12px 20px 0;
+    padding: 14px 18px;
+    border-radius: 10px;
+    background-color: #FFF4E5;
+    border: 1px solid #F0C27B;
+    color: #7A4B00;
+    line-height: 1.5;
+  }
+  .typo-panel-head { font-weight: 600; margin-bottom: 10px; }
+  .typo-group { margin-bottom: 14px; }
+  .typo-group-head {
+    font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em;
+    opacity: 0.75; margin-bottom: 6px;
+  }
+  .typo-list { margin: 0; padding-left: 20px; }
+  .typo-item { margin-bottom: 14px; }
+  .typo-item-where { opacity: 0.8; }
+  .typo-item-actions { margin-top: 6px; }
+  .typo-dismiss, .typo-restore {
+    font-size: 13px; padding: 8px 12px; min-height: 40px;
+  }
+  .typo-item-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .typo-fix:disabled { opacity: 0.6; cursor: default; }
+  .typo-ack.selected {
+    background-color: #1E3A5F; color: #F5EFE6; border-color: #1E3A5F;
+  }
+  .typo-panel-footer { margin-top: 10px; font-size: 12px; opacity: 0.8; }
+  .typo-suppressed {
+    margin-top: 18px; padding-top: 12px;
+    border-top: 1px solid rgba(30, 58, 95, 0.12);
+  }
+  .typo-suppressed-head { font-weight: 600; margin-bottom: 8px; font-size: 14px; }
+  .typo-suppressed-list { list-style: none; margin: 0; padding: 0; }
+  .typo-suppressed-list li {
+    display: flex; gap: 8px; align-items: center; justify-content: space-between;
+    margin-bottom: 8px; font-size: 13px;
+  }
+  @media (max-width: 600px) {
+    .typo-panel { margin: 8px 10px 0; padding: 12px; }
+  }
+</style>
 </head>
 <body>
 
@@ -190,6 +232,8 @@
 </div>
 
 <div class="mode-subtitle">📓 Notebook Edit Mode</div>
+
+<div id="typoPanel" class="typo-panel" hidden></div>
 
 <div class="main-card">
   <!-- LEFT: Back to Dashboard -->
@@ -219,6 +263,10 @@
       <button class="btn btn-primary" id="processBtn">🔍 Process All Edits</button>
       <button class="btn btn-success" id="confirmBtn" style="display:none;">✅ Confirm &amp; Enrich</button>
       <button class="btn btn-outline" id="refreshStatusBtn">🔄 Check Processing Status</button>
+    </div>
+    <div class="typo-suppressed" id="typoSuppressed" hidden>
+      <div class="typo-suppressed-head">Suppressed warnings (<span id="typoSuppressedCount">0</span>)</div>
+      <ul class="typo-suppressed-list" id="typoSuppressedList"></ul>
     </div>
   </div>
 </div>
@@ -799,7 +847,24 @@
   });
 
   // --- Execute ---
+  let submitInFlight = false;
+
   async function executeChanges(diffs) {
+    // Synchronous in-flight guard shared by every caller (Confirm & Enrich and
+    // "Agree, fix it."). Set before the first await, so a second save cannot
+    // start while the first is committing.
+    if (!diffs.length) return true;
+    if (submitInFlight) return false;
+    submitInFlight = true;
+    try {
+      await executeChangesInner(diffs);
+      return true;
+    } finally {
+      submitInFlight = false;
+    }
+  }
+
+  async function executeChangesInner(diffs) {
     if (!diffs.length) return;
     const words = { ...notebookData };
     const pages = NotebookUtils.clonePageMap(notebookPages);
@@ -941,7 +1006,11 @@
     if (!diffs.length) { showToast('No changes to process', 'error'); return; }
     guardSubmit();
     try {
-      await executeChanges(diffs);
+      const ok = await executeChanges(diffs);
+      if (ok === false) {
+        showToast('A save is already running. Please wait a moment.', 'error');
+        return;
+      }
       document.getElementById('summaryOverlay').classList.remove('active');
       const pendingCount = diffs.reduce((sum, d) => sum + (d.added ? d.added.length : 0), 0);
       const removedCount = diffs.reduce((sum, d) => sum + (d.removed ? d.removed.length : 0), 0);
@@ -1145,6 +1214,259 @@
   }
   document.getElementById('refreshStatusBtn').addEventListener('click', refreshStatus);
 
+  // --- Typo findings ---
+  let typoItems = {};
+  const typoFixed = {};
+
+  function pageTitleFor(pid) {
+    const page = notebookPages[pid];
+    return (page && page.title) ? page.title : '';
+  }
+
+  async function loadTypoItems() {
+    typoItems = await loadTypoFindings(student);
+    renderTypoPanel();
+  }
+
+  function renderTypoPanel() {
+    const panel = document.getElementById('typoPanel');
+    renderSuppressedBox();
+
+    const groups = NotebookUtils.typoGroupByPage(typoItems, notebookPages);
+    if (!groups.length) {
+      panel.hidden = true;
+      panel.innerHTML = '';
+      return;
+    }
+
+    panel.innerHTML = '';
+    const total = groups.reduce((n, g) => n + g.items.length, 0);
+    const head = document.createElement('div');
+    head.className = 'typo-panel-head';
+    head.textContent = total === 1
+      ? '1 word had a small spelling slip, so please check it:'
+      : total + ' words had small spelling slips, so please check them:';
+    panel.appendChild(head);
+
+    groups.forEach(group => {
+      const section = document.createElement('div');
+      section.className = 'typo-group';
+
+      const groupHead = document.createElement('div');
+      groupHead.className = 'typo-group-head';
+      groupHead.textContent = group.title;
+      section.appendChild(groupHead);
+
+      const list = document.createElement('ol');
+      list.className = 'typo-list';
+
+      group.items.forEach(item => {
+        const li = document.createElement('li');
+        li.className = 'typo-item';
+
+        const text = document.createElement('div');
+        text.className = 'typo-item-text';
+
+        const suggestion = document.createElement('strong');
+        suggestion.textContent = item.suggestion;
+        text.appendChild(suggestion);
+
+        const where = document.createElement('span');
+        where.className = 'typo-item-where';
+        const title = pageTitleFor(item.pageId);
+        where.textContent = ' (Page ' + item.pageId + (title ? ' · ' + title : '') + ') ';
+        text.appendChild(where);
+
+        const rest = document.createElement('span');
+        rest.textContent = '— you had written ' + item.word + '. ' + item.message;
+        text.appendChild(rest);
+        li.appendChild(text);
+
+        const actions = document.createElement('div');
+        actions.className = 'typo-item-actions';
+
+        const fixed = typoFixed[item.wordId] === true;
+        const acknowledged = !!(typoItems[item.wordId] || {}).acknowledged;
+
+        const fixBtn = document.createElement('button');
+        fixBtn.type = 'button';
+        fixBtn.className = 'btn btn-success typo-fix';
+        fixBtn.setAttribute('aria-label', 'I understand and agree this is a typo, please fix it.');
+        fixBtn.title = 'I understand and agree this is a typo, please fix it.';
+        if (fixed) {
+          fixBtn.textContent = 'Job executed';
+          fixBtn.disabled = true;
+        } else {
+          fixBtn.textContent = 'Agree, fix it.';
+          // Mutually exclusive: an acknowledged finding must be cleared first.
+          fixBtn.disabled = acknowledged;
+          fixBtn.addEventListener('click', () => fixTypo(item));
+        }
+        actions.appendChild(fixBtn);
+
+        const ackBtn = document.createElement('button');
+        ackBtn.type = 'button';
+        ackBtn.className = 'btn btn-outline typo-ack' + (acknowledged ? ' selected' : '');
+        ackBtn.setAttribute('aria-pressed', acknowledged ? 'true' : 'false');
+        ackBtn.textContent = acknowledged
+          ? '\u2713 Not exactly, I\u2019ll fix it myself.'
+          : 'Not exactly, I\u2019ll fix it myself.';
+        // Pressing it again clears the acknowledgement and re-enables the others.
+        ackBtn.disabled = fixed;
+        ackBtn.addEventListener('click', () => acknowledgeTypo(item));
+        actions.appendChild(ackBtn);
+
+        const dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.className = 'btn btn-outline typo-dismiss';
+        dismiss.textContent = 'This is not a typo. Suppress the warning.';
+        dismiss.disabled = fixed || acknowledged;
+        dismiss.addEventListener('click', () => suppressTypo(item));
+        actions.appendChild(dismiss);
+
+        li.appendChild(actions);
+
+        list.appendChild(li);
+      });
+
+      section.appendChild(list);
+      panel.appendChild(section);
+    });
+
+    const footer = document.createElement('div');
+    footer.className = 'typo-panel-footer';
+    footer.textContent = 'If you are not sure, ask your teacher or a parent before you change anything.';
+    panel.appendChild(footer);
+    panel.hidden = false;
+  }
+
+  function renderSuppressedBox() {
+    const box = document.getElementById('typoSuppressed');
+    const list = document.getElementById('typoSuppressedList');
+    const count = document.getElementById('typoSuppressedCount');
+    list.innerHTML = '';
+
+    const suppressed = Object.keys(typoItems)
+      .filter(wid => typoItems[wid] && typoItems[wid].status === 'suppressed')
+      .sort((a, b) => String(typoItems[a].pageId)
+        .localeCompare(String(typoItems[b].pageId), undefined, { numeric: true }));
+
+    count.textContent = String(suppressed.length);
+    if (!suppressed.length) { box.hidden = true; return; }
+
+    suppressed.forEach(wid => {
+      const item = typoItems[wid];
+      const li = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = (item.word || '') + ' → ' + (item.suggestion || '');
+      li.appendChild(label);
+
+      const restore = document.createElement('button');
+      restore.type = 'button';
+      restore.className = 'btn btn-outline typo-restore';
+      restore.textContent = 'Allow again';
+      restore.addEventListener('click', () => restoreTypo(wid));
+      li.appendChild(restore);
+
+      list.appendChild(li);
+    });
+    box.hidden = false;
+  }
+
+  async function suppressTypo(item) {
+    try {
+      await setTypoStatus(student, item.wordId, 'suppressed');
+      typoItems[item.wordId] = Object.assign({}, typoItems[item.wordId], { status: 'suppressed' });
+      renderTypoPanel();
+      showToast('Warning hidden. You can restore it below.', 'success');
+    } catch (e) {
+      console.error('[suppressTypo]', e);
+      showToast('Could not hide the warning. Please try again.', 'error');
+    }
+  }
+
+  function replaceWordInPageTextarea(pageId, oldWord, newWord) {
+    const ta = document.querySelector('.page-card[data-page-id="' + pageId + '"] textarea:not(.page-context-ta)');
+    if (!ta) return false;
+    const words = ta.value.split(/[,，、\n]/).map(w => w.trim()).filter(Boolean);
+    const idx = words.indexOf(oldWord);
+    if (idx === -1) return false;
+    words[idx] = newWord;
+    ta.value = words.join(', ');
+    return true;
+  }
+
+  async function fixTypo(item) {
+    // The click is the consent. executeChanges is the normal submit path, and
+    // the diff carries only this one word so other edits are not swept in.
+    const corrected = NotebookUtils.applyCharacterCorrections(
+      NotebookUtils.toTraditional(item.suggestion)
+    );
+    if (!corrected || corrected === item.word) {
+      showToast('Nothing to change for this word.', 'error');
+      return;
+    }
+
+    const pageWords = getWordsForPage(item.pageId);
+    const plan = NotebookUtils.typoFixDiff(pageWords, item.word, corrected);
+    typoFixed[item.wordId] = true;
+    replaceWordInPageTextarea(item.pageId, item.word, corrected);
+    renderTypoPanel();
+
+    try {
+      guardSubmit();
+      const ok = await executeChanges([{
+        pageId: item.pageId,
+        isNew: false,
+        isDelete: false,
+        isRename: false,
+        isReorder: false,
+        added: plan.added,
+        removed: plan.removed,
+        context: ''
+      }]);
+      if (ok === false) {
+        delete typoFixed[item.wordId];
+        renderTypoPanel();
+        showToast('A save is already running. Please wait a moment.', 'error');
+        return;
+      }
+      showToast('Fixed. The corrected word will be enriched shortly.', 'success');
+    } catch (e) {
+      delete typoFixed[item.wordId];
+      renderTypoPanel();
+      console.error('[fixTypo]', e);
+      showToast('Could not save the fix. Please try again.', 'error');
+    }
+  }
+
+  async function acknowledgeTypo(item) {
+    const current = !!(typoItems[item.wordId] || {}).acknowledged;
+    const next = !current;
+    typoItems[item.wordId] = Object.assign({}, typoItems[item.wordId], { acknowledged: next });
+    renderTypoPanel();
+    try {
+      await setTypoAcknowledged(student, item.wordId, next);
+    } catch (e) {
+      typoItems[item.wordId].acknowledged = current;
+      renderTypoPanel();
+      console.error('[acknowledgeTypo]', e);
+      showToast('Could not save that. Please try again.', 'error');
+    }
+  }
+
+  async function restoreTypo(wordId) {
+    try {
+      await setTypoStatus(student, wordId, 'flagged');
+      typoItems[wordId] = Object.assign({}, typoItems[wordId], { status: 'flagged' });
+      renderTypoPanel();
+      showToast('Warning restored.', 'success');
+    } catch (e) {
+      console.error('[restoreTypo]', e);
+      showToast('Could not restore the warning. Please try again.', 'error');
+    }
+  }
+
   // --- Init ---
   async function init() {
     await populateStudentDropdown();
@@ -1152,6 +1474,7 @@
       notebookData = await loadNotebook(student);
       notebookPages = await loadNotebookPages(student);
     } catch(e) { console.error(e); }
+    await loadTypoItems();
     syncPageOrder();
     renderPagesList();
     renderEditCards();

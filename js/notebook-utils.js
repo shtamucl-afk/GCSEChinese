@@ -246,6 +246,97 @@
     return { titleMerges: titleMerges, sortOrderMerges: sortOrderMerges };
   }
 
+  /**
+   * Findings the student should still see: only `flagged` entries.
+   * Suppressed entries stay in the same map (so restore is instant) but are
+   * never rendered as warnings.
+   *
+   * `validPageIds` (optional array or map of page ids) hides findings whose
+   * page no longer exists - a deleted page removes its words, but nothing
+   * removes its findings until the next prune, so the UI filters them out.
+   */
+  function typoVisibleItems(items, validPageIds) {
+    if (!items) return [];
+    var allowed = null;
+    if (validPageIds) {
+      allowed = {};
+      var ids = Array.isArray(validPageIds) ? validPageIds : Object.keys(validPageIds);
+      ids.forEach(function (pid) { allowed[String(pid)] = true; });
+    }
+    return Object.keys(items)
+      .filter(function (wid) {
+        var it = items[wid];
+        if (!it || it.status !== 'flagged') return false;
+        if (allowed && !allowed[String(it.pageId || '01')]) return false;
+        return true;
+      })
+      .map(function (wid) {
+        var it = items[wid];
+        return {
+          wordId: wid,
+          pageId: it.pageId || '01',
+          word: it.word || '',
+          suggestion: it.suggestion || '',
+          message: it.message || ''
+        };
+      });
+  }
+
+  /**
+   * Visible findings per notebook page: { pageId: count }.
+   */
+  function typoCountsByPage(items, validPageIds) {
+    var counts = {};
+    typoVisibleItems(items, validPageIds).forEach(function (it) {
+      counts[it.pageId] = (counts[it.pageId] || 0) + 1;
+    });
+    return counts;
+  }
+
+  /**
+   * Group visible findings by page, ordered by page id.
+   * Findings whose page is absent from `pageTitles` are hidden (deleted page).
+   */
+  function typoGroupByPage(items, pageTitles) {
+    var titles = (pageTitles && Object.keys(pageTitles).length) ? pageTitles : null;
+    var groups = {};
+    typoVisibleItems(items, titles).forEach(function (it) {
+      if (!groups[it.pageId]) {
+        var page = titles ? titles[it.pageId] : null;
+        groups[it.pageId] = {
+          pageId: it.pageId,
+          title: (page && page.title) ? page.title : ('Page ' + it.pageId),
+          items: []
+        };
+      }
+      groups[it.pageId].items.push(it);
+    });
+    return Object.keys(groups)
+      .sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); })
+      .map(function (pid) { return groups[pid]; });
+  }
+
+  /**
+   * Plain-text sentence for one finding - the same structure shown in the UI.
+   * The editor builds DOM nodes from the same fields (never innerHTML).
+   */
+  function typoItemSentence(item, pageTitle) {
+    var where = 'Page ' + item.pageId + (pageTitle ? ' \u00b7 ' + pageTitle : '');
+    return item.suggestion + ' (' + where + ') \u2014 you had written ' +
+      item.word + '. ' + item.message;
+  }
+
+  /**
+   * What a consented fix must change on a page: remove the typo'd word, add
+   * the corrected one - unless that word is already on the page, in which case
+   * only the removal happens (no duplicate word ID).
+   */
+  function typoFixDiff(pageWords, word, suggestion) {
+    var words = pageWords || [];
+    var alreadyThere = words.indexOf(suggestion) !== -1;
+    return { added: alreadyThere ? [] : [suggestion], removed: [word] };
+  }
+
   return {
     buildNotebookOps: buildNotebookOps,
     orderedNotebookPages: orderedNotebookPages,
@@ -258,6 +349,11 @@
     clonePageMap: clonePageMap,
     toTraditional: toTraditional,
     applyCharacterCorrections: applyCharacterCorrections,
-    CHARACTER_CORRECTIONS: CHARACTER_CORRECTIONS
+    CHARACTER_CORRECTIONS: CHARACTER_CORRECTIONS,
+    typoVisibleItems: typoVisibleItems,
+    typoCountsByPage: typoCountsByPage,
+    typoGroupByPage: typoGroupByPage,
+    typoItemSentence: typoItemSentence,
+    typoFixDiff: typoFixDiff
   };
 }));

@@ -208,6 +208,41 @@ async function loadNotebookWords(student) {
     return doc.data().notebook || {};
 }
 
+async function loadTypoFindings(student) {
+    // Findings live outside notebookWords: the editor rewrites whole word docs
+    // on every save, so anything stored on a word doc would be erased.
+    try {
+        const snap = await db.collection('students').doc(student)
+            .collection('notebookTypoCheck').doc('current').get();
+        return snap.exists ? (snap.data().items || {}) : {};
+    } catch (e) {
+        console.error('[loadTypoFindings] read failed - typo warnings will be hidden:', e && e.message);
+        return {};
+    }
+}
+
+async function setTypoStatus(student, wordId, status) {
+    // Only `items` is touched; the merge keeps word/suggestion/message intact
+    // so a restore needs no new LLM call.
+    const item = { status: status };
+    if (status === 'suppressed') {
+        item.suppressedAt = firebase.firestore.FieldValue.serverTimestamp();
+    } else {
+        item.suppressedAt = firebase.firestore.FieldValue.delete();
+    }
+    await db.collection('students').doc(student)
+        .collection('notebookTypoCheck').doc('current')
+        .set({ items: { [wordId]: item } }, { merge: true });
+}
+
+async function setTypoAcknowledged(student, wordId, acknowledged) {
+    // Records "I'll fix it myself" without hiding the finding: status stays
+    // `flagged`, so the item keeps its place in the list and its count.
+    await db.collection('students').doc(student)
+        .collection('notebookTypoCheck').doc('current')
+        .set({ items: { [wordId]: { acknowledged: acknowledged === true } } }, { merge: true });
+}
+
 async function loadNotebook(student) {
     return loadNotebookWords(student);
 }
