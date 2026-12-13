@@ -1431,6 +1431,11 @@
         showToast('A save is already running. Please wait a moment.', 'error');
         return;
       }
+      // Hide it now. The stored finding is only rewritten by the next check run,
+      // which takes a minute or two, so without this the warning would sit there
+      // contradicting the fix the student just made.
+      delete typoItems[item.wordId];
+      renderTypoPanel();
       showToast('Fixed. The corrected word will be enriched shortly.', 'success');
     } catch (e) {
       delete typoFixed[item.wordId];
